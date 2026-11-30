@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ReturnLoop — Reusable Container Deposit Platform</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">ReturnLoop</div>
+      <div class="user-meta">Reusable Packaging &amp; Deposit Platform</div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width: 480px;">
+    <div id="msgBox" class="alert"></div>
+
+    <div class="card">
+      <div class="tabs">
+        <button type="button" id="tabLogin" class="tab-btn active" onclick="switchMode('login')">Sign In</button>
+        <button type="button" id="tabRegister" class="tab-btn" onclick="switchMode('register')">Create Account</button>
+      </div>
+
+      <form id="loginForm">
+        <h2>Sign In</h2>
+        <div class="form-group">
+          <label for="loginEmail">Email Address</label>
+          <input type="email" id="loginEmail" required placeholder="you@example.com">
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" required placeholder="••••••••">
+        </div>
+        <button type="submit" style="width: 100%;">Sign In</button>
+      </form>
+
+      <form id="registerForm" style="display: none;">
+        <h2>Register</h2>
+        <div class="form-group">
+          <label for="regName">Full Name</label>
+          <input type="text" id="regName" required maxlength="100" placeholder="Rahim Uddin">
+        </div>
+        <div class="form-group">
+          <label for="regEmail">Email Address</label>
+          <input type="email" id="regEmail" required maxlength="100" placeholder="rahim@example.com">
+        </div>
+        <div class="form-group">
+          <label for="regPassword">Password (min 8 characters)</label>
+          <input type="password" id="regPassword" required minlength="8" maxlength="72">
+        </div>
+        <div class="form-group">
+          <label for="regPhone">Phone Number</label>
+          <input type="text" id="regPhone" maxlength="20" placeholder="01700000000">
+        </div>
+        <div class="form-group">
+          <label for="regRole">Account Role</label>
+          <select id="regRole" onchange="toggleSellerFields()">
+            <option value="BUYER">BUYER (Borrow Containers)</option>
+            <option value="SELLER">SELLER (Partner Restaurant)</option>
+          </select>
+        </div>
+
+        <div id="sellerFields" style="display: none;">
+          <div class="form-group">
+            <label for="regBusiness">Restaurant / Business Name</label>
+            <input type="text" id="regBusiness" maxlength="100" placeholder="Green Bowl Kitchen">
+          </div>
+          <div class="form-group">
+            <label for="regAddress">Partner Address</label>
+            <input type="text" id="regAddress" placeholder="House 12, Road 5, Dhanmondi, Dhaka">
+          </div>
+        </div>
+
+        <button type="submit" style="width: 100%;">Register &amp; Continue</button>
+      </form>
+    </div>
+  </main>
+
+  <script src="/js/api.js"></script>
+  <script>
+    function redirectByRole(role) {
+      if (role === "BUYER") window.location.href = "/buyer.html";
+      else if (role === "SELLER") window.location.href = "/seller.html";
+      else if (role === "ADMIN") window.location.href = "/admin.html";
+    }
+
+    const existingUser = getUser();
+    if (getToken() && existingUser && existingUser.role) {
+      redirectByRole(existingUser.role);
+    }
+
+    function switchMode(mode) {
+      showMessage("msgBox", "");
+      const isLogin = mode === "login";
+      document.getElementById("loginForm").style.display = isLogin ? "block" : "none";
+      document.getElementById("registerForm").style.display = isLogin ? "none" : "block";
+      document.getElementById("tabLogin").classList.toggle("active", isLogin);
+      document.getElementById("tabRegister").classList.toggle("active", !isLogin);
+    }
+
+    function toggleSellerFields() {
+      const isSeller = document.getElementById("regRole").value === "SELLER";
+      document.getElementById("sellerFields").style.display = isSeller ? "block" : "none";
+      document.getElementById("regBusiness").required = isSeller;
+      document.getElementById("regAddress").required = isSeller;
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      try {
+        const auth = await api("/auth/login", {
+          method: "POST",
+          body: {
+            email: document.getElementById("loginEmail").value.trim(),
+            password: document.getElementById("loginPassword").value
+          }
+        });
+        saveSession(auth);
+        redirectByRole(auth.user.role);
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+
+    document.getElementById("registerForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      const role = document.getElementById("regRole").value;
+      const email = document.getElementById("regEmail").value.trim();
+      const password = document.getElementById("regPassword").value;
+      try {
+        await api("/auth/register", {
+          method: "POST",
+          body: {
+            fullName: document.getElementById("regName").value.trim(),
+            email,
+            password,
+            phone: document.getElementById("regPhone").value.trim() || null,
+            role,
+            businessName: role === "SELLER" ? document.getElementById("regBusiness").value.trim() : null,
+            address: role === "SELLER" ? document.getElementById("regAddress").value.trim() : null
+          }
+        });
+        const auth = await api("/auth/login", {
+          method: "POST",
+          body: { email, password }
+        });
+        saveSession(auth);
+        redirectByRole(auth.user.role);
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+  </script>
+</body>
+</html>
