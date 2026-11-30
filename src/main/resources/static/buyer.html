@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ReturnLoop — Buyer Dashboard</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">ReturnLoop · Buyer</div>
+      <div class="user-meta">
+        <span id="buyerName">Buyer</span>
+        <button type="button" class="btn-secondary btn-sm" onclick="logout()">Logout</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="msgBox" class="alert"></div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2>Simulated Wallet (BDT)</h2>
+        <div class="stats-row">
+          <div class="stat-box">
+            <div class="stat-label">Available Balance</div>
+            <div class="stat-value" id="walletBalance">৳ 0.00</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Locked in Escrow</div>
+            <div class="stat-value" id="walletEscrow">৳ 0.00</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Top Up Credits</h2>
+        <form id="topUpForm">
+          <div class="form-group">
+            <label for="topUpAmount">Amount (BDT 1.00 – 10,000.00)</label>
+            <input type="number" id="topUpAmount" min="1" max="10000" step="0.01" required placeholder="200.00">
+          </div>
+          <button type="submit">Add Simulated Credits</button>
+        </form>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>My Active Containers</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Container QR UUID</th>
+              <th>Issued By</th>
+              <th>Borrowed At</th>
+              <th>Due Date</th>
+              <th>Deposit</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="activeBorrowsBody">
+            <tr><td colspan="7">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Wallet Ledger History</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Type</th>
+              <th>Amount</th>
+              <th>Balance After</th>
+              <th>Borrow #</th>
+              <th>Description</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="ledgerBody">
+            <tr><td colspan="7">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/js/api.js"></script>
+  <script>
+    const user = requireRole("BUYER");
+    if (user) {
+      document.getElementById("buyerName").textContent = `${user.fullName} (${user.email})`;
+      loadBuyerDashboard();
+    }
+
+    async function loadBuyerDashboard() {
+      await Promise.all([loadWallet(), loadActiveBorrows(), loadLedger()]);
+    }
+
+    async function loadWallet() {
+      try {
+        const summary = await api("/wallets/balance");
+        document.getElementById("walletBalance").textContent = formatMoney(summary.balance);
+        document.getElementById("walletEscrow").textContent = formatMoney(summary.lockedInEscrow);
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    }
+
+    async function loadActiveBorrows() {
+      const tbody = document.getElementById("activeBorrowsBody");
+      try {
+        const rows = await api("/borrows/my-active");
+        if (!rows || rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7">No active containers borrowed.</td></tr>';
+          return;
+        }
+        const now = new Date();
+        tbody.innerHTML = rows.map(b => {
+          const isOverdue = b.dueDate && new Date(b.dueDate) < now && b.status === "ACTIVE";
+          const overdueBadge = isOverdue ? ' <span class="badge badge-OVERDUE">OVERDUE</span>' : '';
+          return `
+            <tr>
+              <td>${b.typeName || "—"}</td>
+              <td><code>${b.containerQrUuid}</code></td>
+              <td>${b.issuedByPartnerName || "—"}</td>
+              <td>${formatDate(b.borrowedAt)}</td>
+              <td>${formatDate(b.dueDate)}${overdueBadge}</td>
+              <td>${formatMoney(b.depositAmount)}</td>
+              <td><span class="badge badge-${b.status}">${b.status}</span></td>
+            </tr>
+          `;
+        }).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="7">${err.message}</td></tr>`;
+      }
+    }
+
+    async function loadLedger() {
+      const tbody = document.getElementById("ledgerBody");
+      try {
+        const rows = await api("/wallets/transactions");
+        if (!rows || rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7">No wallet transactions yet.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(tx => `
+          <tr>
+            <td>#${tx.id}</td>
+            <td><span class="badge badge-${tx.type}">${tx.type}</span></td>
+            <td>${formatMoney(tx.amount)}</td>
+            <td>${formatMoney(tx.balanceAfter)}</td>
+            <td>${tx.referenceBorrowId ? "#" + tx.referenceBorrowId : "—"}</td>
+            <td>${tx.description || "—"}</td>
+            <td>${formatDate(tx.createdAt)}</td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="7">${err.message}</td></tr>`;
+      }
+    }
+
+    document.getElementById("topUpForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      const amount = Number(document.getElementById("topUpAmount").value);
+      try {
+        await api("/wallets/top-up", { method: "POST", body: { amount } });
+        document.getElementById("topUpForm").reset();
+        showMessage("msgBox", `Successfully added ${formatMoney(amount)} to your wallet.`);
+        await loadBuyerDashboard();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+  </script>
+</body>
+</html>
