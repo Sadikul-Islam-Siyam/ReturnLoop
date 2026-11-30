@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ReturnLoop — Partner Seller Console</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="partnerHeader">ReturnLoop · Partner Console</div>
+      <div class="user-meta">
+        <span id="sellerMeta">Seller</span>
+        <button type="button" class="btn-secondary btn-sm" onclick="logout()">Logout</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="msgBox" class="alert"></div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h3>1. Issue Container to Buyer</h3>
+        <form id="issueForm">
+          <div class="form-group">
+            <label for="issueQr">Container QR UUID</label>
+            <input type="text" id="issueQr" required placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
+          </div>
+          <div class="form-group">
+            <label for="issueBuyerEmail">Buyer Email</label>
+            <input type="email" id="issueBuyerEmail" required placeholder="buyer@test.local">
+          </div>
+          <button type="submit">Issue &amp; Lock Deposit</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h3>2. Accept Return (Cross-Location)</h3>
+        <form id="returnForm">
+          <div class="form-group">
+            <label for="returnQr">Returned Container QR UUID</label>
+            <input type="text" id="returnQr" required placeholder="Paste or scan QR UUID">
+          </div>
+          <button type="submit">Check In Returned Container</button>
+        </form>
+      </section>
+    </div>
+
+    <section class="card">
+      <h3>3. Inspect Returned Container &amp; Settle Deposit</h3>
+      <form id="inspectForm">
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="inspectBorrowId">Returned Borrow Transaction</label>
+            <select id="inspectBorrowId" required>
+              <option value="">-- Select a RETURNED transaction --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="inspectCondition">Condition Assessment</label>
+            <select id="inspectCondition" required>
+              <option value="PASS">PASS (Full Refund minus Late Fee → CLEANING)</option>
+              <option value="DAMAGED">DAMAGED (50% Damage Fee → DAMAGED)</option>
+              <option value="SCRAP">SCRAP (100% Forfeited → RETIRED)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="inspectNotes">Inspector Notes (optional)</label>
+          <input type="text" id="inspectNotes" maxlength="500" placeholder="Lid intact, ready for sanitization">
+        </div>
+        <button type="submit">Submit Inspection &amp; Settle</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Stock at My Location</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>QR UUID</th>
+              <th>Type</th>
+              <th>Status</th>
+              <th>Uses</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="stockBody">
+            <tr><td colspan="6">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Partner Borrow &amp; Return History</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Borrow #</th>
+              <th>Type</th>
+              <th>QR UUID</th>
+              <th>Buyer</th>
+              <th>Issued By</th>
+              <th>Returned To</th>
+              <th>Deposit</th>
+              <th>Late / Damage</th>
+              <th>Refund</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody">
+            <tr><td colspan="10">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="qrModal" class="modal-backdrop" onclick="closeQrModal()">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <h3 id="qrModalTitle">Container QR</h3>
+      <img id="qrModalImg" src="" alt="QR Code" style="max-width: 260px; width: 100%; border: 1px solid #d9e3dd; border-radius: 6px;">
+      <p id="qrModalUuid" style="font-size: 0.8rem; word-break: break-all;"></p>
+      <button type="button" class="btn-secondary" onclick="closeQrModal()">Close</button>
+    </div>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script>
+    let partnerId = null;
+    const seller = requireRole("SELLER");
+    if (seller) {
+      initSellerConsole();
+    }
+
+    async function initSellerConsole() {
+      try {
+        const me = await api("/auth/me");
+        document.getElementById("sellerMeta").textContent = me.email;
+        partnerId = me.partnerId;
+        if (partnerId) {
+          const partner = await api(`/partners/${partnerId}`);
+          document.getElementById("partnerHeader").textContent = `ReturnLoop · ${partner.businessName}`;
+        }
+        await refreshSellerData();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    }
+
+    async function refreshSellerData() {
+      await Promise.all([loadStock(), loadHistory()]);
+    }
+
+    async function loadStock() {
+      const tbody = document.getElementById("stockBody");
+      if (!partnerId) {
+        tbody.innerHTML = '<tr><td colspan="6">No partner profile linked.</td></tr>';
+        return;
+      }
+      try {
+        const items = await api(`/containers?partnerId=${partnerId}`);
+        if (!items || items.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6">No containers currently at this location.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = items.map(c => {
+          const cleanBtn = c.status === "CLEANING"
+            ? `<button type="button" class="btn-sm" onclick="markCleaned(${c.id})">Mark cleaned</button> `
+            : "";
+          return `
+            <tr>
+              <td>#${c.id}</td>
+              <td><code>${c.qrCodeUuid}</code></td>
+              <td>${c.typeName}</td>
+              <td><span class="badge badge-${c.status}">${c.status}</span></td>
+              <td>${c.usageCount}</td>
+              <td>
+                ${cleanBtn}
+                <button type="button" class="btn-secondary btn-sm" onclick="showQr(${c.id}, '${c.qrCodeUuid}')">QR</button>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="6">${err.message}</td></tr>`;
+      }
+    }
+
+    async function loadHistory() {
+      const tbody = document.getElementById("historyBody");
+      const select = document.getElementById("inspectBorrowId");
+      try {
+        const rows = await api("/borrows/history");
+        const returnedRows = (rows || []).filter(r => r.status === "RETURNED");
+        select.innerHTML = '<option value="">-- Select a RETURNED transaction --</option>' +
+          returnedRows.map(r =>
+            `<option value="${r.id}">#${r.id} · ${r.typeName} · ${r.buyerEmail} (${r.containerQrUuid})</option>`
+          ).join("");
+
+        if (!rows || rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="10">No borrow history yet.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(b => `
+          <tr>
+            <td>#${b.id}</td>
+            <td>${b.typeName}</td>
+            <td><code>${b.containerQrUuid}</code></td>
+            <td>${b.buyerEmail}</td>
+            <td>${b.issuedByPartnerName || "—"}</td>
+            <td>${b.returnedToPartnerName || "—"}</td>
+            <td>${formatMoney(b.depositAmount)}</td>
+            <td>${formatMoney(b.penaltyAmount)} / ${formatMoney(b.damageFee)}</td>
+            <td>${b.refundAmount != null ? formatMoney(b.refundAmount) : "—"}</td>
+            <td><span class="badge badge-${b.status}">${b.status}</span></td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="10">${err.message}</td></tr>`;
+      }
+    }
+
+    async function markCleaned(containerId) {
+      showMessage("msgBox", "");
+      try {
+        await api(`/containers/${containerId}/condition`, {
+          method: "PUT",
+          body: { action: "COMPLETE_CLEANING" }
+        });
+        showMessage("msgBox", `Container #${containerId} sanitized and marked AVAILABLE.`);
+        await refreshSellerData();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    }
+
+    async function showQr(containerId, uuid) {
+      try {
+        const blob = await fetchBlob(`/containers/${containerId}/qr-image`);
+        const url = URL.createObjectURL(blob);
+        document.getElementById("qrModalTitle").textContent = `Container #${containerId} QR`;
+        document.getElementById("qrModalImg").src = url;
+        document.getElementById("qrModalUuid").textContent = uuid;
+        document.getElementById("qrModal").style.display = "flex";
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    }
+
+    function closeQrModal() {
+      document.getElementById("qrModal").style.display = "none";
+    }
+
+    document.getElementById("issueForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      try {
+        const res = await api("/borrows/issue", {
+          method: "POST",
+          body: {
+            containerQrUuid: document.getElementById("issueQr").value.trim(),
+            buyerEmail: document.getElementById("issueBuyerEmail").value.trim()
+          }
+        });
+        document.getElementById("issueForm").reset();
+        showMessage("msgBox", `Issued container to ${res.buyerEmail} (Borrow #${res.id}, deposit ${formatMoney(res.depositAmount)}).`);
+        await refreshSellerData();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+
+    document.getElementById("returnForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      try {
+        const res = await api("/borrows/return", {
+          method: "POST",
+          body: {
+            containerQrUuid: document.getElementById("returnQr").value.trim()
+          }
+        });
+        document.getElementById("returnForm").reset();
+        showMessage("msgBox", `Container checked in (Borrow #${res.id}, late fee ${formatMoney(res.penaltyAmount)}). Ready for inspection.`);
+        await refreshSellerData();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+
+    document.getElementById("inspectForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showMessage("msgBox", "");
+      try {
+        const res = await api("/inspections", {
+          method: "POST",
+          body: {
+            borrowId: Number(document.getElementById("inspectBorrowId").value),
+            conditionStatus: document.getElementById("inspectCondition").value,
+            notes: document.getElementById("inspectNotes").value.trim() || null
+          }
+        });
+        document.getElementById("inspectForm").reset();
+        showMessage("msgBox", `Inspection recorded: ${res.conditionStatus}. Refund to buyer: ${formatMoney(res.refundToBuyer)}.`);
+        await refreshSellerData();
+      } catch (err) {
+        showMessage("msgBox", err.message, true);
+      }
+    });
+  </script>
+</body>
+</html>
